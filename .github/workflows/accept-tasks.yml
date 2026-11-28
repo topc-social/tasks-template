@@ -42,21 +42,33 @@ jobs:
             };
 
             // Who did the work: the merged PR that closed the issue, else the last hand-in comment
-            // linking a PR, else Kamal (closed by hand). A PR in a private repo the token can't read
-            // comes back as no closer, so the hand-in comment covers it.
-            let worker = KAMAL, link = issue.html_url;
+            // linking a PR, else the one other person who commented a link, else the repo's owner (closed
+            // by hand). Org repos can't own work, so there it's Kamal. A PR in a private repo the token
+            // can't read comes back as no closer, so the hand-in comment covers it.
+            const OWNER = context.repo.owner === 'topc-social' ? KAMAL : context.repo.owner;
+            let worker = OWNER, link = issue.html_url;
             const q = await github.graphql(`query($o:String!,$r:String!,$n:Int!){repository(owner:$o,name:$r){issue(number:$n){
               timelineItems(last:5,itemTypes:CLOSED_EVENT){nodes{... on ClosedEvent{closer{... on PullRequest{url merged author{login}}}}}}}}}`,
               { o: context.repo.owner, r: context.repo.repo, n: issue.number }).catch(() => null);
             const closer = (q ? q.repository.issue.timelineItems.nodes : []).map((e) => e.closer).filter((c) => c && c.merged).pop();
             if (closer) {
               link = closer.url;
-              worker = closer.author ? closer.author.login : KAMAL;
+              worker = closer.author ? closer.author.login : OWNER;
             } else {
               const comments = await github.paginate(github.rest.issues.listComments, { ...context.repo, issue_number: issue.number });
-              const handIn = comments.filter((c) => c.user.type !== 'Bot' && /https:\/\/github\.com\/[^\s)]+\/pull\/\d+/.test(c.body)).pop();
+              const people = comments.filter((c) => c.user.type !== 'Bot');
+              const PR = /https:\/\/github\.com\/[^\s)|]+\/pull\/\d+/, ANY = /https?:\/\/[^\s)>\]|]+/;
+              let pattern = PR, handIn = people.filter((c) => PR.test(c.body)).pop();
+              if (!handIn) {
+                const others = people.filter((c) => c.user.login !== sender && ANY.test(c.body));
+                if (new Set(others.map((c) => c.user.login)).size > 1) {
+                  return github.rest.issues.createComment({ ...context.repo, issue_number: issue.number,
+                    body: 'Accepted, but more than one person commented a link, so no ledger rows were added. Add the winner’s rows by hand.' });
+                }
+                pattern = ANY, handIn = others.pop();
+              }
               if (handIn) {
-                link = handIn.body.match(/https:\/\/github\.com\/[^\s)]+\/pull\/\d+/)[0];
+                link = handIn.body.match(pattern)[0];
                 worker = handIn.user.login;
               }
             }
@@ -67,7 +79,7 @@ jobs:
             const neki = Number((names.find((n) => /^neki:\d+$/.test(n)) || 'neki:0').slice(5));
             if (!neki) return say('Accepted: closed as completed by the owner. No `neki:N` label, so no ledger rows were added.');
 
-            const ideaName = ideaLine[2] || await nameOf(ideaLine[1] || KAMAL, false), workName = await nameOf(worker, true);
+            const ideaName = ideaLine[2] || await nameOf(ideaLine[1] || OWNER, false), workName = await nameOf(worker, true);
             const date = new Date().toLocaleDateString('en-CA', { timeZone: 'Asia/Kolkata' });
             const fmt = (n) => n.toLocaleString('en-IN');
             const title = issue.title.replace(/\|/g, '/');
